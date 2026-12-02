@@ -1,0 +1,8 @@
+.DS_Store
+/evidence/
+/artifacts/
+/metroplex-evidence-*/
+/metroplex-evidence-*.tar.gz
+__pycache__/
+*.pyc
+/docs
