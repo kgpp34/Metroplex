@@ -1,77 +1,178 @@
 # Metroplex
 
-面向麒麟 V10、Linux 4.19 和 x86_64/ARM 异构 Kubernetes 集群的 NFS 客户端观测项目。
+Metroplex is a Go and eBPF NFS client observability agent for Kubernetes nodes. It targets Linux x86_64 and ARM64 clusters (including Kylin V10 / Linux 4.19 kernels) and supports NFSv3 and NFSv4 workloads.
 
-目标：识别谁在访问哪个 NAS、挂载是否慢或卡住、挂载后哪些操作慢，并以挂载生命周期、客户端操作延迟、RPC 行为及等待调用栈解释主要耗时。
+Metroplex continuously collects counters, latency distributions, and in-flight request state while keeping bounded slow-event history. For deep troubleshooting, it provides on-demand CPU, off-CPU, and runqueue stack profiling for a specific host PID. The codebase keeps `internal/bpf` isolated for probe assets, kernel type resolution, loading, and lifecycle management, while `internal/collector/nfs` owns NFS domain logic so future storage collectors can be added cleanly.
 
-## 当前状态
+## Observation Scope
 
-2026-11-03：完成项目初始化、六阶段路线图、资料清单、指标约定和只读环境采集脚本。
+| Layer | Collected Data | Timing and Attribution Boundaries |
+| --- | --- | --- |
+| Mount lifecycle | Counts, duration histograms, return codes, in-flight count/oldest age, process-exit cleanup | Single native 64-bit `mount(2)` syscall plus successful `mount.nfs`/`mount.nfs4` exec-to-exit intervals. Bind, remount, move, and propagation operations are filtered out. |
+| File operations | `read`/`write`/`open`/`readdir`, `fsync`/`lookup`/`getattr`/`atomic_open`; latency and size histograms, completed bytes, slow events | NFS client function boundaries; exact coverage adapts to available symbols, BTF, and tracepoint formats. `-EIOCBQUEUED` is tracked separately as deferred submission. |
+| RPC | NFSv3/v4 operation counts, `backlog`/`rtt`/`execute` histograms, request-to-exit lifecycle, sleep/wakeup counts, negative statuses, in-flight requests and oldest age | NFS RPC call boundaries; NFSv4 procedure names do not expand individual `COMPOUND` sub-operations. Request reentry marks association as uncertain. |
+| Async data path | `read`/`write`/`commit` submit and completion counts, requested bytes, non-zero status, `stable` mode | Aggregated per device; completion worker PIDs are not attributed as application callers, and concurrent requests are not paired by inode/offset. |
+| Mount baseline | `mountinfo`/`mountstats`, NAS server/export ID, protocol/options, per-op RPC counts/throughput/retransmissions/cumulative latency and deltas | Deduplicated by kernel superblock device across mount namespaces while retaining aliases; detects counter resets and unmounts. |
+| Host context | CPU ticks, memory, load average, network interface bytes, host TCP counters, and agent self-metrics (CPU/RSS/FDs/goroutines) | TCP counters reflect host/netns background activity and cannot be directly attributed to a specific NFS retry. |
+| Kubernetes metadata | Node Pods, containers, PVC/PV, NFS/CSI volume config; target Pod candidates for mount paths | PID/cgroup lookups at event-consumption time are marked as candidates (PID reuse is unverified); shared volumes retain all candidate Pods. |
+| On-demand profiling | Per-PID CPU sampling, blocked time, runqueue wait, and unclassified off-CPU time; kernel and optional user stacks, folded stacks, SVG flamegraphs | Restricted to observed NFS function windows by default; async completions outside the window are excluded. Per-thread wait totals are not additive into single-request latency. |
+| Upper-layer volume timing | Optional import of kubelet and CSI driver/sidecar operation duration metrics | Requires explicit metrics endpoints; preserves source prefixes and never aliases them as kernel mount latency or full Pod startup time. |
 
-已完成 x86 挂载后资料和 BTF 内容检查，见 [最新 x86 评估](docs/reports/X86-NFS-BTF-2026-11-03.md)。当前样本为 NFSv3/TCP，共有 160 个目标事件格式；BTF 已按架构、release、SHA-256 迁入 `artifacts/kernels/`，保留导入 manifest。首次未挂载场景见 [历史评估](docs/reports/X86-2026-11-03.md)。
+Unavailable or degraded capabilities are explicitly reported as `unavailable` or `incomplete` rather than silent zeros. Permission failures, tracepoint format mismatches, missing BTF, map exhaustion, perf buffer drops, decode failures, and unavailable kretprobe miss counters are all surfaced via status and quality metrics.
 
-2026-11-04：已实现 C 探针 → perf → Go 解码 → NFS collector → JSON Lines 的短时采集原型。在本地 ARM64 LinuxKit 6.12 上完成真实 NFSv3/TCP 与 NFSv4.1/TCP 读写，59 条事件与独立 ftrace 的 10 个字段逐条一致；中断、输出失败和缓冲压力检查已执行。详见 [端到端验证记录及限制](docs/reports/RPC-SLICE-2026-11-04.md)。
+## Build and Release
 
-尚未在麒麟内核加载探针，也未实现常驻采集 Agent；目标 ARM 节点资料仍待补充。原始耗时单位尚未验证，暂不换算或解释为 NAS 内部耗时。
-
-2026-12-02 新增目标：持续观察 NFS 挂载耗时、失败及未完成挂载；区分单次内核挂载、上层挂载流程和 Kubernetes 卷准备的计时边界。具体口径见 [指标草案](docs/METRICS.md)，探针接口与实现尚待审阅。
-
-2026-12-02 已实现 007 A：内核按 NFS 版本/操作名累计次数，Go 支持重复快照及停止后的最终读取；分组容量有界，聚合失败可见。真实 v3/v4.1 的 33 次统计与独立 ftrace 完全一致，完成两分钟容量压力测试，原详细事件链路也已回归。详见 [累计计数验证记录](docs/reports/RPC-COUNTERS-2026-12-02.md)。这是持续观测的数据源，尚未提供常驻命令或监控接口，也不包含挂载耗时实现。
-
-已实际完成 Docker/Linux 离线验证：7 项测试和真实 x86 BTF 校验全部通过。复现命令 `bash scripts/validate-docker.sh`，环境边界与 QEMU 计划见 [本地验证流程](docs/VALIDATION.md)。
-
-`internal/bpf` 拥有 C 源码、布局解析、事件解码、加载和读取；`internal/collector/nfs` 负责 NFS 筛选。当前模块测试命令为 `go test ./...`；macOS 上只运行可移植部分，Linux 专用代码需在 Linux 上验证。97.7% 是早期布局解析包的历史覆盖率，不代表当前整个原型。
-
-已知环境：
-
-- Kubernetes 1.23，节点通过 NFS 挂载 NAS。
-- 麒麟 V10；已知 x86 内核为 `4.19.90-52.41.v2207.ky10.x86_64`。
-- 同时存在 ARM 节点，具体架构与内核构建待确认。
-- 不提供内核源码；可以尝试提供匹配的 vmlinux。
-
-## 从这里开始
-
-1. 阅读 [需要提供的资料](docs/INPUTS.md)。第一轮只需代表节点环境输出和简要业务说明。
-2. 在一台 x86 和一台 ARM 的宿主机上分别运行 [环境采集脚本](scripts/collect-environment.sh)。同架构存在不同内核构建时，每种构建各采一份。
-3. 审阅采集结果，按公司要求脱敏，再提供给开发环境。
-4. 根据 [六阶段计划](docs/ROADMAP.md) 推进阶段 1 的真实能力验证。
+Go dependencies are pinned in `go.mod`. Compiling BPF objects requires Clang with the `bpfel` target. Runtime nodes only need the compiled binary and `.bpf.o` files—no source tree, Clang, or kernel headers are required on target hosts.
 
 ```bash
-bash scripts/collect-environment.sh --output-parent /tmp
+make bpf
+make build
+make release
 ```
 
-完整采集可能需要管理员权限；脚本自身不调用 sudo。不具备权限的项目会记录失败，其他项目继续。请在宿主机执行；容器中的挂载和权限视图可能不同。
+`artifacts/release/metroplex-linux-amd64.tar.gz` and `artifacts/release/metroplex-linux-arm64.tar.gz` bundle static binaries, compiled BPF objects, `README.md`, and Kubernetes manifests under `deploy/`.
 
-## 设计约束
+Supported targets are native 64-bit little-endian `x86_64` and `aarch64` Linux kernels. Compat 32-bit `mount` syscalls, big-endian ARM, and loading probes under QEMU user-mode emulation are not supported.
 
-- 每个小功能先审阅方案、函数接口和代码风格，用户确认后再实现；详见 [协作约定](AGENTS.md)。本轮原型使用 C 与 Go，模块路径和依赖见 go.mod。
-- 支持目标包含 NFSv3 与 NFSv4；当前 NFSv3/TCP 样本仅代表已获得的环境证据。
-- 用户无法提供内核 RPM 或麒麟镜像，不作为开发前置条件；精确构建兼容性留待授权测试节点验证。
-- 内核源码不作为启动前提。以目标节点的事件格式、符号、匹配开发包和可用调试信息建立适配证据。
-- tracepoint 优先，必要时补充 kprobe/kretprobe；所有挂载点、字段及语义按实际构建验证。
-- 不把 BTF、CO-RE、fentry/fexit 或 BPF ring buffer 作为基础环境的默认能力。
-- 应用操作、RPC、协议子操作使用不同指标口径。
-- 异步回写不能按完成时的当前 PID 直接归属 Pod；保留共享和未知类别。
-- 常驻聚合与按需诊断分开设置开销预算；暴露采集丢失和关联覆盖情况。
-- 当前加载器和工具链仅用于已讨论的最小链路；部署权限、常驻模式和后续依赖另行审阅。
+### Container Images
 
-## 文档
+```bash
+# Build from source
+docker build -t metroplex:local .
 
-- [待审：RPC 延迟观测的范围与代码结构](docs/design/002-RPC-LATENCY.md)
-- [已确认：按子系统扩展的 Collector 与独立 BPF 包](docs/design/003-COLLECTOR-BPF.md)
-- [已实现：首个 RPC 探针的事件布局函数](docs/design/004-TRACEPOINT-FORMAT.md)
-- [历史提案：BPF 输出事件、解码函数与读取接口（由 006 接续）](docs/design/005-RPC-EVENT-READER.md)
-- [已实现原型：C 探针到 Go 接收端的完整最小链路](docs/design/006-RPC-VERTICAL-SLICE.md)
-- [A 已实现：持续观测与内核累计计数；后续项待审](docs/design/007-CONTINUOUS-OBSERVATION.md)
-- [累计计数、独立对账与两分钟压力验证](docs/reports/RPC-COUNTERS-2026-12-02.md)
-- [最新：真实读写、字段对照、质量计数与待办](docs/reports/RPC-SLICE-2026-11-04.md)
-- [阶段路线图](docs/ROADMAP.md)
-- [资料清单与填写模板](docs/INPUTS.md)
-- [架构与兼容策略](docs/ARCHITECTURE.md)
-- [指标口径与验收](docs/METRICS.md)
-- [技术依据](docs/REFERENCES.md)
-- [Docker 与本地虚拟机验证](docs/VALIDATION.md)
-- [首份 x86 能力评估与下一步](docs/reports/X86-2026-11-03.md)
-- [挂载后资料、BTF 内容和存放约定](docs/reports/X86-NFS-BTF-2026-11-03.md)
+# Build a minimal scratch image from prebuilt release artifacts
+docker build -f Dockerfile.runtime -t metroplex:local artifacts/release
 
-目录 `evidence/` 用于本地环境资料，`artifacts/` 用于调试文件和离线构建产物，二者默认不纳入版本控制。
+# Multi-architecture build (requires a configured buildx builder)
+docker buildx build --platform linux/amd64,linux/arm64 -t REGISTRY/metroplex:VERSION .
+```
+
+Building from source requires access to base images, Debian packages, and Go modules. For air-gapped clusters, build and push/import images from a connected build environment.
+
+## Running on a Node
+
+Validate on an approved test node first. Linux 4.19 typically requires root / `CAP_SYS_ADMIN` (plus `CAP_SYS_RESOURCE` or sufficient `RLIMIT_MEMLOCK`). Containerized deployment additionally requires `hostPID`, read-only host `/proc`, and a mounted `tracefs`.
+
+```bash
+./metroplex doctor --bpf-dir ./bpf
+./metroplex discover
+./metroplex agent --bpf-dir ./bpf --listen 127.0.0.1:9436
+
+curl http://127.0.0.1:9436/readyz
+curl http://127.0.0.1:9436/metrics
+curl http://127.0.0.1:9436/api/v1/status
+```
+
+`doctor` checks kernel capabilities, tracepoint formats, BTF availability, and ELF parsing without attaching probes. `agent` loads each collector independently; failures degrade gracefully and retry on a backoff timer.
+
+Defaults:
+- Snapshot interval: `5s` (`1s..60s`)
+- Slow-event threshold: `100ms`
+- Detailed event ring buffer: `512` events
+- Readiness requirement (`--require`): `mounts` by default; tighten with `--require=mounts,mount,rpc_metrics,rpc_flow,file_operations,data_path` as needed.
+- `--snapshot-timeout` is a cooperative userspace deadline and cannot interrupt uninterruptible kernel procfs reads.
+- Bounded limits: up to `256` mount namespaces, `32768` processes, `256` NFS filesystems, `4096` mount aliases, and `50000` Prometheus time series (each histogram bucket, sum, and count counts against the budget). Run `metroplex agent --help` for all flags.
+
+### External Kernel BTF
+
+Imported external BTF files are stored with an accompanying `manifest.json` (for example under `artifacts/kernels/<arch>/<release>/<sha256>/`). Copy the entire directory to the matching target node and pass `--btf`:
+
+```bash
+./metroplex agent --bpf-dir ./bpf --btf /opt/metroplex/kernel/vmlinux.btf
+```
+
+Metroplex verifies the manifest architecture, exact kernel release, and SHA-256 checksum before reading struct offsets. BTF is used by kprobe-based file operation probes and the `rpc_exit_task` fallback when `sunrpc:rpc_task_end` is absent. Architecture-specific BTF files are never reused across architectures. Without BTF, matching tracepoints and `mountstats` continue to operate while struct-dependent probes degrade explicitly.
+
+### RPC Latency Time Units
+
+The three duration fields in `sunrpc:rpc_stats_latency` are exported as `metroplex_nfs_rpc_latency_raw` by default because target kernel units must be verified per kernel build before converting to seconds. Once verified for a target kernel, pass `--rpc-time-unit=us` or `--rpc-time-unit=ns` to export `metroplex_nfs_rpc_latency_seconds`.
+
+NFSv3 `proto=tcp,mountproto=udp` distinguishes data RPC transport (`proto`) from mount negotiation (`mountproto`); NFSv4 does not use the separate v3 MOUNT protocol.
+
+### Mount Timing Boundaries
+
+Kernel mount metrics cover single `mount(2)` calls entering the probe after agent startup. Pre-existing blocked calls have no observed start timestamp and are not backfilled; existing mounts appear in discovery. Helper metrics cover `mount.nfs`/`mount.nfs4` from successful `exec` to main-thread exit, excluding parent setup, failed `exec`, outer retries, and backgrounded (`bg`) child work. Exit codes are marked `unknown` when terminated by signals such as `SIGKILL`. The newer mount API (`fsopen`/`fsmount`/`move_mount`) is not yet covered.
+
+Syscall and helper scopes are kept separate and should not be summed. For Kubernetes volume preparation latency, configure explicit kubelet/CSI metrics endpoints:
+
+```bash
+./metroplex agent --bpf-dir ./bpf \
+  --kubelet-metrics-url https://NODE:10250/metrics \
+  --csi-metrics-url http://DRIVER:PORT/metrics \
+  --source-ca /path/ca.crt --source-token-file /path/token
+```
+
+Only supported storage operation timing metrics are imported with source prefixes preserved.
+
+## On-Demand Diagnostics
+
+```bash
+./metroplex mount --bpf-dir ./bpf --duration 30s
+./metroplex rpc --help
+./metroplex profile --bpf-dir ./bpf --pid HOST_PID --mode offcpu --duration 10s --output ./profile-output
+./metroplex profile --bpf-dir ./bpf --pid HOST_PID --mode cpu --duration 10s --user-stacks
+```
+
+Profiling defaults to observed NFS function windows (`--nfs-only=true`), `49 Hz` sampling (max `199 Hz`), and `1s..60s` duration. Writing `--output` requires an empty directory and produces `profile.json`, separate `.folded` files per unit (`cpu_samples`, `blocked_nanoseconds`, `runqueue_nanoseconds`, `offcpu_unclassified_nanoseconds`), and standalone `.svg` flamegraphs. User-space stack unwinding depends on frame pointers or unwindable layouts; missing stacks and unresolved frames are reported in quality fields.
+
+### HTTP Endpoints
+
+- Monitoring: `GET /metrics`, `GET /healthz`, `GET /readyz`
+- Diagnostics (loopback-only by default, or Bearer token when `--diagnostic-token-file` is set):
+  - `GET /api/v1/status`
+  - `GET /api/v1/events`
+  - `POST /api/v1/profile?pid=PID&mode=offcpu&seconds=10` (requires `--enable-profile-api`; single concurrent profile per agent; supports `user_stacks=1` and `nfs_only=0`)
+
+Prometheus labels intentionally exclude high-cardinality fields such as PID, filename, full path, and Pod UID.
+
+## Kubernetes Deployment
+
+Manifests under `deploy/`:
+- `deploy/daemonset.yaml`: Namespace, ServiceAccount, read-only metadata RBAC, DaemonSet, and Service.
+- `deploy/service-monitor.yaml`: Optional Prometheus Operator `ServiceMonitor`.
+- `deploy/alerts.yaml`: Prometheus alerting rules.
+- `deploy/grafana-dashboard.json`: Grafana dashboard (select your Prometheus datasource on import).
+
+Replace `metroplex:local` with your registry image before deploying. The DaemonSet uses `hostNetwork`, `hostPID`, and `privileged: true` for Linux 4.19 compatibility. Create optional Secret `metroplex-diagnostic-token` (key `token`) to enable authenticated diagnostic API access.
+
+On older nodes where tracefs is mounted at `/sys/kernel/debug/tracing`, update the `tracing` hostPath volume source accordingly while keeping the container mountPath at `/sys/kernel/tracing`. For external BTF, mount the full directory containing both `vmlinux.btf` and `manifest.json` read-only and pass `--btf`.
+
+On clean `SIGTERM`, the agent stops probes, drains buffered events, and closes BPF file descriptors without affecting NFS mounts.
+
+## Testing and Verification
+
+```bash
+make fmt-check
+make vet
+make test
+bash scripts/validate-docker.sh
+
+# Full Linux integration lab (requires Docker, privileged NFS support, and a Debian/Clang image):
+METROPLEX_LAB_IMAGE=debian:bookworm-slim bash scripts/test-integration.sh
+```
+
+### Verification Matrix and Known Limits
+
+- **Portable unit & race tests**: Covered via `make test` (`go test -race ./...` and Python BTF tool tests under `tests/`).
+- **Linux unit & real-NFS integration**: `scripts/test-integration.sh` runs an isolated container with `nfs-ganesha` (MEM FSAL), mounts NFSv3 (`proto=tcp,mountproto=udp`) and NFSv4.1 (`proto=tcp`), compiles BPF objects, and runs Linux unit and `-tags=integration` suites (mount lifecycle, RPC latency ftrace reconciliation, BTF `rpc_exit_task` fallback, file operations, data path, profiling, and full agent HTTP/lifecycle checks), then unmounts cleanly before removing the container.
+- **Target kernel acceptance**: Local LinuxKit/generic Linux test results do **not** constitute production acceptance for Kylin 4.19 x86_64, target ARM64 kernels, real NAS backends, or Kubernetes 1.23 clusters. External BTF artifacts can be verified offline via `scripts/check-kernel-artifacts.py`, while runtime verifier, attach, stack unwinding, and overhead budgets must be validated on representative target nodes.
+- **Out of scope for v1**: `mmap` page-fault paths, AIO final completion, NFSv4 state recovery/delegations, NLM locks, pNFS/multipath, and NAS server-side profiling.
+
+## Repository Layout
+
+```text
+cmd/metroplex/             CLI entrypoint (agent, mount, rpc, profile, discover, doctor, version)
+internal/agent/            Daemon lifecycle, collector reconciliation, HTTP server, Prometheus export
+internal/bpf/              eBPF loaders, tracepoint/BTF layout validation, perf streams, and C probes under c/
+internal/collector/host/   Host CPU, memory, load, network, and TCP procfs snapshots
+internal/collector/nfs/    Mount discovery, mountinfo/mountstats parsing, delta/reset tracking, RPC streaming
+internal/collector/storage/Optional kubelet/CSI metrics scraping and filtering
+internal/metadata/         In-cluster Kubernetes Pod/PVC/PV inventory
+internal/metrics/          Bounded Prometheus registry and text exposition
+internal/profile/          Kernel/user symbol resolution, folded stacks, and SVG flamegraph generation
+deploy/                    Kubernetes manifests, ServiceMonitor, alert rules, and Grafana dashboard
+scripts/                   BPF build, release packaging, host evidence collection, BTF import, and lab scripts
+tests/                     Unit tests for Python BTF inspection and import tooling
+```
+
+Local working directories (`evidence/`, `artifacts/`, and `docs/`) are excluded from version control via `.gitignore`.

@@ -35,7 +35,7 @@ INLINE void count_stat(enum rpc_stat field)
     u32 off = layout->offset; \
     if (off < 8 || off > 65536 - sizeof(event->member) || \
         off + sizeof(event->member) > layout->prefix_size) return -1; \
-    if (bpf_probe_read(&event->member, sizeof(event->member), (char *)ctx + off)) return -1; \
+    if (bpf_probe_read(&event->member, sizeof(event->member), mp_ctx_ptr(ctx, off))) return -1; \
 } while (0)
 
 INLINE int read_rpc_fields(void *ctx, const struct rpc_layout *layout, struct rpc_event *event)

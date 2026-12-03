@@ -1,0 +1,6 @@
+.git
+.idea
+evidence
+artifacts
+__pycache__
+**/*.pyc

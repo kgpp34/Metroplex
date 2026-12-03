@@ -14,6 +14,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/cilium/ebpf/perf"
+	"github.com/cilium/ebpf/rlimit"
 )
 
 // NFSRPCOptions explicitly identifies the object and running event format.
@@ -82,6 +83,9 @@ func OpenNFSRPC(opts NFSRPCOptions) (_ *NFSRPCSession, resultErr error) {
 		return nil, fmt.Errorf("possible cpus: %w", err)
 	}
 	spec.Maps["events"].MaxEntries = uint32(cpus)
+	if err := rlimit.RemoveMemlock(); err != nil {
+		return nil, fmt.Errorf("prepare BPF memory limit: %w", err)
+	}
 	objects, err := ebpf.NewCollection(spec)
 	if err != nil {
 		var verifier *ebpf.VerifierError

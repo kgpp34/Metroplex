@@ -169,6 +169,35 @@ func TestRPCMetricsLive(t *testing.T) {
 	if !reflect.DeepEqual(referenceCounts, actual) {
 		t.Fatalf("ftrace mismatch: reference=%v probe=%v", referenceCounts, actual)
 	}
+	latencyPattern := regexp.MustCompile(`\bnfsv([34]) (\S+) backlog=(\d+) rtt=(\d+) execute=(\d+)`)
+	referenceLatency := map[string]RPCLatencyHistogram{}
+	for _, match := range latencyPattern.FindAllStringSubmatch(string(reference), -1) {
+		for stage := 0; stage < 3; stage++ {
+			key := fmt.Sprintf("%s/%s/%d", match[1], match[2], stage)
+			h := referenceLatency[key]
+			value, e := strconv.ParseUint(match[3+stage], 10, 64)
+			if e != nil {
+				t.Fatal(e)
+			}
+			h.Sum += value
+			bin := 0
+			for n := value; n > 0 && bin < 31; n >>= 1 {
+				bin++
+			}
+			h.Buckets[bin]++
+			referenceLatency[key] = h
+		}
+	}
+	if !final.LatencyAvailable || final.LatencyErrors != 0 || len(final.Latency) != len(referenceLatency) {
+		t.Fatalf("latency coverage: available=%t errors=%d actual=%d reference=%d", final.LatencyAvailable, final.LatencyErrors, len(final.Latency), len(referenceLatency))
+	}
+	for _, h := range final.Latency {
+		key := fmt.Sprintf("%d/%s/%d", h.Version, h.Procedure, h.Stage)
+		ref, ok := referenceLatency[key]
+		if !ok || h.Sum != ref.Sum || h.Buckets != ref.Buckets {
+			t.Fatalf("raw histogram mismatch %s: actual=%+v reference=%+v", key, h, ref)
+		}
+	}
 	quality := final.Stats
 	terminal := quality.ReadErrors + quality.Filtered + quality.InvalidIdentity + quality.Aggregated + quality.AggregateErrors
 	if total == 0 || total != quality.Aggregated || terminal != quality.Seen {

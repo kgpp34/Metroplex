@@ -1,0 +1,16 @@
+# Optional: requires the Prometheus Operator CRD.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: metroplex
+  namespace: metroplex
+spec:
+  namespaceSelector:
+    matchNames: [metroplex]
+  selector:
+    matchLabels:
+      app: metroplex
+  endpoints:
+    - port: metrics
+      interval: 15s
+      scrapeTimeout: 10s

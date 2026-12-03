@@ -1,0 +1,10 @@
+# Build from the release directory: docker build -f Dockerfile.runtime artifacts/release
+# Uses prebuilt static binaries; no package installation or kernel toolchain at runtime.
+FROM scratch
+ARG TARGETARCH
+COPY linux-${TARGETARCH}/metroplex /usr/local/bin/metroplex
+COPY linux-${TARGETARCH}/bpf /usr/local/bin/bpf
+USER 0
+EXPOSE 9436
+ENTRYPOINT ["/usr/local/bin/metroplex"]
+CMD ["agent", "--listen=0.0.0.0:9436"]

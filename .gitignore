@@ -1,4 +1,8 @@
 .DS_Store
+.idea/
+/AGENTS.md
+/IMPLEMENTATION.md
+/TESTING.md
 /evidence/
 /artifacts/
 /metroplex-evidence-*/

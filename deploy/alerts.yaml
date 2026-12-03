@@ -1,0 +1,31 @@
+groups:
+  - name: metroplex
+    rules:
+      - alert: MetroplexCollectorUnavailable
+        expr: metroplex_collector_up{collector=~"mounts|mount|rpc_metrics"} == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Required NFS observation source unavailable
+      - alert: MetroplexNFSRPCWaiting
+        expr: metroplex_nfs_rpc_oldest_age_seconds > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Observed NFS RPC has not completed for over 30 seconds
+      - alert: MetroplexNFSMountWaiting
+        expr: metroplex_nfs_mount_oldest_age_seconds > 30
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Observed NFS mount syscall or helper is still waiting
+      - alert: MetroplexObservationLoss
+        expr: sum by (instance) (rate(metroplex_perf_lost_samples_total[5m])) > 0 or rate(metroplex_nfs_rpc_histogram_errors_total[5m]) > 0 or rate(metroplex_metric_series_dropped_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Observation quality is incomplete

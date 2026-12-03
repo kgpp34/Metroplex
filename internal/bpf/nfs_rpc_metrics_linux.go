@@ -15,6 +15,7 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
+	"github.com/cilium/ebpf/rlimit"
 )
 
 // NFSRPCMetricsOptions identifies the probe and bounds its operation groups.
@@ -43,8 +44,20 @@ type NFSRPCMetricsStats struct {
 
 // NFSRPCMetricsSnapshot is cumulative. A live read is not an atomic freeze.
 type NFSRPCMetricsSnapshot struct {
-	Counts []NFSRPCOperationCount
-	Stats  NFSRPCMetricsStats
+	Counts           []NFSRPCOperationCount
+	Stats            NFSRPCMetricsStats
+	Latency          []RPCLatencyHistogram
+	LatencyErrors    uint64
+	LatencyAvailable bool
+}
+
+// RPCLatencyHistogram contains non-cumulative log2 raw-value buckets.
+type RPCLatencyHistogram struct {
+	Version   int32
+	Procedure string
+	Stage     uint32
+	Buckets   [32]uint64
+	Sum       uint64
 }
 
 // NFSRPCMetricsSession owns a probe; Snapshot, Stop and Close are serialized.
@@ -109,6 +122,19 @@ func OpenNFSRPCMetrics(opts NFSRPCMetricsOptions) (_ *NFSRPCMetricsSession, resu
 		return nil, fmt.Errorf("possible cpus: %w", err)
 	}
 	spec.Maps["rpc_counts"].MaxEntries = uint32(opts.MaxOperations)
+	if buckets := spec.Maps["latency_buckets"]; buckets != nil {
+		// Bound even the value payload on machines with many possible CPUs.
+		if uint64(opts.MaxOperations)*3*32*uint64(cpus)*8 > 128<<20 {
+			return nil, fmt.Errorf("latency map value budget exceeds 128 MiB; reduce max operations")
+		}
+		buckets.MaxEntries = uint32(opts.MaxOperations * 3 * 32)
+		if sums := spec.Maps["latency_sums"]; sums != nil {
+			sums.MaxEntries = uint32(opts.MaxOperations * 3)
+		}
+	}
+	if err := rlimit.RemoveMemlock(); err != nil {
+		return nil, fmt.Errorf("prepare BPF memory limit: %w", err)
+	}
 	objects, err := ebpf.NewCollection(spec)
 	if err != nil {
 		var verifier *ebpf.VerifierError
@@ -169,7 +195,92 @@ func (s *NFSRPCMetricsSession) Snapshot(ctx context.Context) (NFSRPCMetricsSnaps
 	if err := ctx.Err(); err != nil {
 		return NFSRPCMetricsSnapshot{}, err
 	}
-	return NFSRPCMetricsSnapshot{Counts: counts, Stats: stats}, nil
+	result := NFSRPCMetricsSnapshot{Counts: counts, Stats: stats, Latency: []RPCLatencyHistogram{}}
+	if s.objects.Maps["latency_buckets"] != nil {
+		result.LatencyAvailable = true
+		result.Latency, result.LatencyErrors, err = s.readLatency(ctx)
+		if err != nil {
+			return NFSRPCMetricsSnapshot{}, err
+		}
+	}
+	return result, nil
+}
+
+func (s *NFSRPCMetricsSession) readLatency(ctx context.Context) ([]RPCLatencyHistogram, uint64, error) {
+	groups := map[string]*RPCLatencyHistogram{}
+	for _, name := range []string{"latency_buckets", "latency_sums"} {
+		m := s.objects.Maps[name]
+		if m == nil {
+			return nil, 0, fmt.Errorf("missing latency map %s", name)
+		}
+		next, err := m.NextKeyBytes(nil)
+		steps := 0
+		for next != nil || err != nil {
+			if err != nil {
+				return nil, 0, err
+			}
+			if e := ctx.Err(); e != nil {
+				return nil, 0, e
+			}
+			steps++
+			if steps > s.maxOperations*3*32 {
+				return nil, 0, fmt.Errorf("latency iteration capacity exceeded")
+			}
+			if len(next) != 76 {
+				return nil, 0, fmt.Errorf("invalid latency key")
+			}
+			version, proc, e := decodeNFSRPCOperationKey(next[:68])
+			if e != nil {
+				return nil, 0, e
+			}
+			stage, bin := binary.LittleEndian.Uint32(next[68:]), binary.LittleEndian.Uint32(next[72:])
+			if stage > 2 || bin > 31 {
+				return nil, 0, fmt.Errorf("invalid latency stage/bucket")
+			}
+			group := string(next[:72])
+			h := groups[group]
+			if h == nil {
+				h = &RPCLatencyHistogram{Version: version, Procedure: proc, Stage: stage}
+				groups[group] = h
+			}
+			values := make([]uint64, s.possibleCPUs)
+			if e = m.Lookup(next, &values); e != nil {
+				return nil, 0, e
+			}
+			var total uint64
+			for _, v := range values {
+				total += v
+			}
+			if name == "latency_buckets" {
+				h.Buckets[bin] = total
+			} else {
+				h.Sum = total
+			}
+			next, err = m.NextKeyBytes(next)
+		}
+	}
+	values := make([]uint64, s.possibleCPUs)
+	if err := s.objects.Maps["latency_errors"].Lookup(uint32(0), &values); err != nil {
+		return nil, 0, err
+	}
+	var lost uint64
+	for _, v := range values {
+		lost += v
+	}
+	out := []RPCLatencyHistogram{}
+	for _, h := range groups {
+		out = append(out, *h)
+	}
+	slices.SortFunc(out, func(a, b RPCLatencyHistogram) int {
+		if a.Version != b.Version {
+			return int(a.Version - b.Version)
+		}
+		if a.Procedure != b.Procedure {
+			return strings.Compare(a.Procedure, b.Procedure)
+		}
+		return int(a.Stage) - int(b.Stage)
+	})
+	return out, lost, nil
 }
 
 // Stop detaches the producer while preserving maps for a final snapshot.
