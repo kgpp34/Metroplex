@@ -124,6 +124,9 @@ func Discover(ctx context.Context, opts DiscoveryOptions) (Discovery, error) {
 			continue
 		}
 		seen[ns] = true
+		if len(parsed) == 0 {
+			continue
+		}
 
 		selected := parsed[:0]
 		for _, m := range parsed {
@@ -139,6 +142,9 @@ func Discover(ctx context.Context, opts DiscoveryOptions) (Discovery, error) {
 			selected = append(selected, m)
 		}
 		parsed = selected
+		if len(parsed) == 0 {
+			continue
+		}
 
 		wanted := map[string]bool{}
 		identity := IdentifyProcess(opts.ProcRoot, pid)

@@ -99,28 +99,27 @@ type readerFailure struct {
 
 // Agent coordinates periodic snapshots, eBPF event readers, and HTTP endpoints.
 type Agent struct {
-	cfg            Config
-	log            *slog.Logger
-	registry       *metrics.Registry
-	mu             sync.RWMutex
-	state          State
-	events         []Event
-	eventNext      int
-	mount          *bpf.NFSMountSession
-	rpc            *bpf.NFSRPCMetricsSession
-	flow           *bpf.RPCFlowSession
-	files          *bpf.FileOperationsSession
-	dataPath       *bpf.DataPathSession
-	previous       map[string]nfs.Baseline
-	retry          map[string]time.Time
-	failures       chan readerFailure
-	kubernetes     *metadata.Kubernetes
-	nextKubernetes time.Time
-	workers        sync.WaitGroup
-	profileMu      sync.Mutex
-	profiling      bool
-	external       map[string]*storage.Scraper
-	externalText   map[string][]byte
+	cfg          Config
+	log          *slog.Logger
+	registry     *metrics.Registry
+	mu           sync.RWMutex
+	state        State
+	events       []Event
+	eventNext    int
+	mount        *bpf.NFSMountSession
+	rpc          *bpf.NFSRPCMetricsSession
+	flow         *bpf.RPCFlowSession
+	files        *bpf.FileOperationsSession
+	dataPath     *bpf.DataPathSession
+	previous     map[string]nfs.Baseline
+	retry        map[string]time.Time
+	failures     chan readerFailure
+	kubernetes   *metadata.Kubernetes
+	workers      sync.WaitGroup
+	profileMu    sync.Mutex
+	profiling    bool
+	external     map[string]*storage.Scraper
+	externalText map[string][]byte
 }
 
 // Snapshot returns a point-in-time copy of agent state and ordered ring-buffer events.

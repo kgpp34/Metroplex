@@ -74,7 +74,7 @@ spec:
             - agent
             - --listen=0.0.0.0:9436
             - --proc-root=/host/proc
-            - --interval=5s
+            - --interval=15s
             - --kubernetes=true
             - --diagnostic-token-file=/run/metroplex-auth/token
             - --require=mounts,mount,rpc_metrics

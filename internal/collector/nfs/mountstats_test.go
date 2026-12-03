@@ -1,6 +1,9 @@
 package nfs
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -85,5 +88,27 @@ func TestBadMountInput(t *testing.T) {
 	}
 	if _, err := DecodeMountPath(`bad\999`); err == nil {
 		t.Fatal("accepted invalid escape")
+	}
+}
+
+func TestDiscoverSkipsMountStatsForNonNFSNamespaces(t *testing.T) {
+	proc := t.TempDir()
+	pid1 := filepath.Join(proc, "1")
+	if err := os.MkdirAll(filepath.Join(pid1, "ns"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("mnt:[4026531840]", filepath.Join(pid1, "ns/mnt")); err != nil {
+		t.Fatal(err)
+	}
+	// Non-NFS mountinfo only; intentionally omit mountstats to verify it is skipped.
+	if err := os.WriteFile(filepath.Join(pid1, "mountinfo"), []byte("22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Discover(context.Background(), DiscoveryOptions{ProcRoot: proc, AllNamespaces: true})
+	if err != nil {
+		t.Fatalf("Discover failed: %v", err)
+	}
+	if got.Namespaces != 1 || len(got.Filesystems) != 0 || got.Incomplete || len(got.Failures) != 0 {
+		t.Fatalf("unexpected discovery result: %+v", got)
 	}
 }

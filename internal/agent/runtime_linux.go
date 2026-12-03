@@ -170,6 +170,9 @@ func (a *Agent) Run(ctx context.Context) (resultErr error) {
 		resultErr = errors.Join(errs...)
 	}()
 
+	if a.cfg.Kubernetes {
+		a.startKubernetesPoller(runCtx)
+	}
 	a.sample(runCtx)
 	server, listener, err := a.httpServer(runCtx)
 	if err != nil {
@@ -509,27 +512,6 @@ func (a *Agent) sample(ctx context.Context) {
 		}
 	}
 
-	if a.cfg.Kubernetes && time.Now().After(a.nextKubernetes) {
-		a.nextKubernetes = time.Now().Add(30 * time.Second)
-		if a.kubernetes == nil {
-			a.kubernetes, err = metadata.InCluster(a.cfg.Node)
-			if err != nil {
-				a.status("kubernetes", err)
-			}
-		}
-		if a.kubernetes != nil {
-			pollCtx, stop := context.WithTimeout(ctx, 8*time.Second)
-			inventory, err := a.kubernetes.Poll(pollCtx)
-			stop()
-			a.status("kubernetes", err)
-			if err == nil {
-				a.mu.Lock()
-				a.state.Kubernetes = inventory
-				a.mu.Unlock()
-			}
-		}
-	}
-
 	for name, source := range a.external {
 		sourceCtx, stop := context.WithTimeout(ctx, 4*time.Second)
 		text, err := source.Read(sourceCtx)
@@ -549,6 +531,51 @@ func (a *Agent) sample(ctx context.Context) {
 	a.mu.Unlock()
 	a.registry.Set("metroplex_collection_duration_seconds", "gauge", nil, time.Since(started).Seconds())
 	a.registry.Set("metroplex_agent_uptime_seconds", "gauge", nil, time.Since(a.state.StartedAt).Seconds())
+}
+
+// startKubernetesPoller refreshes node-scoped Pod/PVC/PV metadata asynchronously
+// every 30 seconds so API server latency never stalls the main metrics loop.
+func (a *Agent) startKubernetesPoller(ctx context.Context) {
+	a.workers.Add(1)
+	go func() {
+		defer a.workers.Done()
+		pollOnce := func() {
+			if ctx.Err() != nil {
+				return
+			}
+			started := time.Now()
+			if a.kubernetes == nil {
+				client, err := metadata.InCluster(a.cfg.Node)
+				if err != nil {
+					a.status("kubernetes", err)
+					return
+				}
+				a.kubernetes = client
+			}
+			pollCtx, stop := context.WithTimeout(ctx, 8*time.Second)
+			inventory, err := a.kubernetes.Poll(pollCtx)
+			stop()
+			a.status("kubernetes", err)
+			if err == nil {
+				a.mu.Lock()
+				a.state.Kubernetes = inventory
+				a.mu.Unlock()
+			}
+			a.registry.Set("metroplex_kubernetes_poll_duration_seconds", "gauge", nil, time.Since(started).Seconds())
+		}
+
+		pollOnce()
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pollOnce()
+			}
+		}
+	}()
 }
 
 // startReader consumes perf records from stream in a background worker, draining

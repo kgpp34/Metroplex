@@ -1,481 +1,1849 @@
 {
-  "__inputs": [
-    {
-      "name": "DS_PROMETHEUS",
-      "label": "Prometheus",
-      "type": "datasource",
-      "pluginId": "prometheus",
-      "pluginName": "Prometheus"
-    }
-  ],
   "uid": "metroplex-nfs",
-  "title": "Metroplex NFS Client",
+  "title": "Metroplex — Kubernetes NFS Health & Troubleshooting",
+  "description": "Fleet-scale NFS client observability dashboard. Start at the top KPI bar to see if NFS is healthy, use Top-N / NAS Server panels to pinpoint affected nodes or NAS backends, then filter by Node or expand Deep Dive rows.",
   "schemaVersion": 39,
-  "version": 1,
-  "refresh": "15s",
+  "version": 2,
+  "refresh": "30s",
   "time": {
     "from": "now-1h",
     "to": "now"
   },
   "tags": [
     "Metroplex",
-    "NFS"
+    "NFS",
+    "Storage",
+    "eBPF"
   ],
+  "editable": true,
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0
+      },
+      {
+        "name": "instance",
+        "label": "Node",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(metroplex_collector_up, instance)",
+          "refId": "VarInstance"
+        },
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "server",
+        "label": "NAS Server",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(metroplex_nfs_mountstats_filesystem_info{instance=~\"$instance\"}, server)",
+          "refId": "VarServer"
+        },
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "sort": 1,
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      },
+      {
+        "name": "top_n",
+        "label": "Top N",
+        "type": "custom",
+        "query": "5,10,20",
+        "current": {
+          "selected": true,
+          "text": "10",
+          "value": "10"
+        },
+        "options": [
+          {
+            "selected": false,
+            "text": "5",
+            "value": "5"
+          },
+          {
+            "selected": true,
+            "text": "10",
+            "value": "10"
+          },
+          {
+            "selected": false,
+            "text": "20",
+            "value": "20"
+          }
+        ]
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
-      "title": "Collector Health",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
+      "type": "row",
+      "title": "1. Overview — Is NFS Healthy Right Now?",
+      "collapsed": false,
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 12,
-        "h": 8
+        "w": 24,
+        "h": 1
       },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "metroplex_collector_up",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
+      "panels": []
     },
     {
       "id": 2,
-      "title": "NFS Mount P99 (Syscall vs Helper)",
-      "type": "timeseries",
+      "type": "stat",
+      "title": "Nodes Monitored",
+      "description": "Number of nodes currently reporting Metroplex NFS metrics matching the Node filter.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 0,
-        "w": 12,
-        "h": 8
+        "x": 0,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.99, sum by (le, instance, scope) (rate(metroplex_nfs_mount_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count(count by (instance) (metroplex_collector_up{instance=~\"$instance\"}))",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "short",
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "blue",
+                "value": null
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "auto"
       }
     },
     {
       "id": 3,
-      "title": "In-Flight Mount Oldest Age",
-      "type": "timeseries",
+      "type": "stat",
+      "title": "Degraded Collectors",
+      "description": "Count of core collectors currently down across selected nodes. 0 = all healthy; expand 'Agent Health' at the bottom to see which node/collector failed.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 8,
-        "w": 12,
-        "h": 8
+        "x": 4,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "metroplex_nfs_mount_oldest_age_seconds",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count(metroplex_collector_up{instance=~\"$instance\", collector=~\"mounts|mount|rpc_metrics|rpc_flow|file_operations|data_path\"} == 0) or vector(0)",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "short",
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "auto"
       }
     },
     {
       "id": 4,
-      "title": "NFS Function P99 (Completed / Error / Deferred)",
-      "type": "timeseries",
+      "type": "stat",
+      "title": "Worst Stuck Request Wait",
+      "description": "Longest wait time of any currently in-flight NFS request across selected nodes. Green <5s; >30s usually indicates a hung NAS server or network drop.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 8,
-        "w": 12,
-        "h": 8
+        "x": 8,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "histogram_quantile(0.99, sum by (le, instance, function, return_kind) (rate(metroplex_nfs_function_duration_seconds_bucket[5m])))",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(metroplex_nfs_rpc_oldest_age_seconds{instance=~\"$instance\"}) or vector(0)",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "auto"
       }
     },
     {
       "id": 5,
-      "title": "RPC Completion Rate",
-      "type": "timeseries",
+      "type": "stat",
+      "title": "Worst Stuck Mount Wait",
+      "description": "Longest wait time of any currently blocked Pod/node NFS mount call. >30s means a Pod volume mount is hanging.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 16,
-        "w": 12,
-        "h": 8
+        "x": 12,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (instance, version, operation) (rate(metroplex_nfs_rpc_completion_observations_total[5m]))",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "max(metroplex_nfs_mount_oldest_age_seconds{instance=~\"$instance\"}) or vector(0)",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops"
+          "unit": "s",
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "auto"
       }
     },
     {
       "id": 6,
-      "title": "In-Flight RPC Oldest Age",
-      "type": "timeseries",
+      "type": "stat",
+      "title": "Cluster File I/O P99",
+      "description": "99th-percentile duration of completed NFS file read, write, and metadata operations across selected nodes. Green <50ms, Yellow 50-200ms, Red >200ms.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 16,
-        "w": 12,
-        "h": 8
+        "x": 16,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "metroplex_nfs_rpc_oldest_age_seconds",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(metroplex_nfs_function_duration_seconds_bucket{instance=~\"$instance\", return_kind=\"completed\"}[5m])))",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "s",
+          "noValue": "No I/O",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.2
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "auto"
       }
     },
     {
       "id": 7,
-      "title": "Mean RPC Execute Time (mountstats)",
-      "type": "timeseries",
+      "type": "stat",
+      "title": "NFS Retransmissions/s",
+      "description": "Total NFS request retries per second because the NAS did not respond before timeout. Should normally be 0.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 24,
-        "w": 12,
-        "h": 8
+        "x": 20,
+        "y": 1,
+        "w": 4,
+        "h": 4
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (instance, server, operation) (rate(metroplex_nfs_mountstats_execute_seconds_total[5m])) / clamp_min(sum by (instance, server, operation) (rate(metroplex_nfs_mountstats_operations_total[5m])), 1e-9)",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_retransmissions_total{instance=~\"$instance\", server=~\"$server\"}[5m])) or vector(0)",
+          "instant": true
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "unit": "ops",
+          "noValue": "0",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.1
+              },
+              {
+                "color": "red",
+                "value": 5
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
         },
-        "tooltip": {
-          "mode": "multi"
-        }
+        "colorMode": "background_solid",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "auto"
       }
     },
     {
       "id": 8,
-      "title": "RPC Retransmissions (mountstats)",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 24,
-        "w": 12,
-        "h": 8
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (instance, server) (rate(metroplex_nfs_mountstats_retransmissions_total[5m]))",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "ops"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
-    },
-    {
-      "id": 9,
-      "title": "NFS Server Throughput",
-      "type": "timeseries",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
-      },
+      "type": "row",
+      "title": "2. Where Is the Problem? — Top-$top_n Nodes & NAS Servers",
+      "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 32,
-        "w": 12,
-        "h": 8
+        "y": 5,
+        "w": 24,
+        "h": 1
       },
-      "targets": [
-        {
-          "refId": "A",
-          "expr": "sum by (instance, server) (rate(metroplex_nfs_mountstats_server_write_bytes_total[5m]) + rate(metroplex_nfs_mountstats_server_read_bytes_total[5m]))",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "Bps"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
-        },
-        "tooltip": {
-          "mode": "multi"
-        }
-      }
+      "panels": []
     },
     {
       "id": 10,
-      "title": "Observation Loss and Capacity Errors",
       "type": "timeseries",
+      "title": "Top-$top_n Slowest Nodes (File I/O P99)",
+      "description": "Shows only the slowest $top_n nodes so the chart stays readable on 100+ node clusters. Pick a slow node in the top 'Node' filter to inspect it in detail.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 32,
+        "x": 0,
+        "y": 6,
         "w": 12,
         "h": 8
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (instance, collector) (rate(metroplex_perf_lost_samples_total[5m]))",
-          "legendFormat": "{{instance}} {{collector}} perf lost"
-        },
-        {
-          "refId": "B",
-          "expr": "rate(metroplex_nfs_rpc_histogram_errors_total[5m])",
-          "legendFormat": "{{instance}} histogram errors"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk($top_n, histogram_quantile(0.99, sum by (le, instance) (rate(metroplex_nfs_function_duration_seconds_bucket{instance=~\"$instance\", return_kind=\"completed\"}[5m]))))",
+          "legendFormat": "{{instance}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops"
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.2
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       }
     },
     {
       "id": 11,
-      "title": "Host TCP Retransmissions (Global Context)",
       "type": "timeseries",
+      "title": "Top-$top_n Nodes with Stuck Requests or Mounts (>1s)",
+      "description": "Only displays nodes with an in-flight RPC or mount waiting over 1 second (empty chart = nothing is stuck).",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 0,
-        "y": 40,
+        "x": 12,
+        "y": 6,
         "w": 12,
         "h": 8
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "rate(metroplex_host_tcp_events_total{kind=\"RetransSegs\"}[5m])",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk($top_n, max by (instance) (metroplex_nfs_rpc_oldest_age_seconds{instance=~\"$instance\"}) > 1)",
+          "legendFormat": "RPC {{instance}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk($top_n, max by (instance) (metroplex_nfs_mount_oldest_age_seconds{instance=~\"$instance\"}) > 1)",
+          "legendFormat": "Mount {{instance}}"
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "ops"
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 5
+              },
+              {
+                "color": "red",
+                "value": 30
+              }
+            ]
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       }
     },
     {
-      "id": 12,
-      "title": "Agent Collection Duration",
-      "type": "timeseries",
+      "id": 9,
+      "type": "table",
+      "title": "NAS Server Health Summary (All Selected Nodes Aggregated)",
+      "description": "One row per NAS server. Compare across servers to quickly distinguish a NAS-side slowdown (high latency/retransmissions on one server across many nodes) from a single-node issue.",
       "datasource": {
         "type": "prometheus",
-        "uid": "${DS_PROMETHEUS}"
+        "uid": "${datasource}"
       },
       "gridPos": {
-        "x": 12,
-        "y": 40,
-        "w": 12,
+        "x": 0,
+        "y": 14,
+        "w": 14,
         "h": 8
       },
       "targets": [
         {
           "refId": "A",
-          "expr": "metroplex_collection_duration_seconds",
-          "legendFormat": "{{instance}} {{scope}} {{function}} {{operation}} {{server}} {{collector}}"
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "count by (server) (count by (server, instance) (metroplex_nfs_mountstats_filesystem_info{instance=~\"$instance\", server=~\"$server\"}))",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (server) (rate(metroplex_nfs_mountstats_server_read_bytes_total{instance=~\"$instance\", server=~\"$server\"}[5m]) + rate(metroplex_nfs_mountstats_server_write_bytes_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (server) (rate(metroplex_nfs_mountstats_execute_seconds_total{instance=~\"$instance\", server=~\"$server\"}[5m])) / clamp_min(sum by (server) (rate(metroplex_nfs_mountstats_operations_total{instance=~\"$instance\", server=~\"$server\"}[5m])), 1e-9)",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (server) (rate(metroplex_nfs_mountstats_retransmissions_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "E",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (server) (rate(metroplex_nfs_mountstats_major_timeouts_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "format": "table",
+          "instant": true
+        }
+      ],
+      "transformations": [
+        {
+          "id": "seriesToColumns",
+          "options": {
+            "byField": "server"
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "Time 1": true,
+              "Time 2": true,
+              "Time 3": true,
+              "Time 4": true,
+              "Time 5": true
+            },
+            "renameByName": {
+              "server": "NAS Server",
+              "Value #A": "Nodes",
+              "Value #B": "Throughput",
+              "Value #C": "Avg Latency",
+              "Value #D": "Retransmits/s",
+              "Value #E": "Timeouts/s"
+            }
+          }
         }
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "s"
+          "custom": {
+            "align": "auto",
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Throughput"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "Bps"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Avg Latency"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "s"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.05
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.2
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Retransmits/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ops"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "yellow",
+                      "value": 0.1
+                    },
+                    {
+                      "color": "red",
+                      "value": 5
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Timeouts/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ops"
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "green",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 0.01
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "sortBy": [
+          {
+            "displayName": "Avg Latency",
+            "desc": true
+          }
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Top-$top_n Nodes with NFS Retransmissions",
+      "description": "Only shows nodes experiencing NFS retries (>0). If many nodes retry against the same NAS server, check the NAS; if only one node retries, check that node's network.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 14,
+        "w": 10,
+        "h": 8
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "topk($top_n, sum by (instance) (rate(metroplex_nfs_mountstats_retransmissions_total{instance=~\"$instance\", server=~\"$server\"}[5m])) > 0)",
+          "legendFormat": "{{instance}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
         },
         "overrides": []
       },
       "options": {
         "legend": {
-          "displayMode": "table",
-          "placement": "bottom"
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
         },
         "tooltip": {
-          "mode": "multi"
+          "mode": "multi",
+          "sort": "desc"
         }
       }
+    },
+    {
+      "id": 13,
+      "type": "row",
+      "title": "3. What Is Slow? — Workload Breakdown & Latency Cause",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Application Latency by Workload Type (Read / Write / Metadata P99)",
+      "description": "Groups all NFS file calls into 3 plain categories: Read, Write, and Metadata/Sync (open, stat, lookup, fsync, readdir). Shows which type of application I/O is slow.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 23,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(metroplex_nfs_function_duration_seconds_bucket{instance=~\"$instance\", function=\"nfs_file_read\", return_kind=\"completed\"}[5m])))",
+          "legendFormat": "Read P99"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(metroplex_nfs_function_duration_seconds_bucket{instance=~\"$instance\", function=\"nfs_file_write\", return_kind=\"completed\"}[5m])))",
+          "legendFormat": "Write P99"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(metroplex_nfs_function_duration_seconds_bucket{instance=~\"$instance\", function=~\"nfs_fsync|nfs_lookup|nfs_getattr|nfs_file_open|nfs4_file_open|nfs_readdir|nfs_atomic_open\", return_kind=\"completed\"}[5m])))",
+          "legendFormat": "Metadata / Sync P99"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.2
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Latency Cause: Client Queue vs Network/NAS RTT vs Total Execute",
+      "description": "Helps pinpoint root cause without knowing NFS internals: high Client Queue = node-side concurrency bottleneck; high Network+NAS RTT = slow network or NAS storage; Total >> Queue+RTT = retries/timeouts.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 23,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_queue_seconds_total{instance=~\"$instance\", server=~\"$server\"}[5m])) / clamp_min(sum(rate(metroplex_nfs_mountstats_operations_total{instance=~\"$instance\", server=~\"$server\"}[5m])), 1e-9)",
+          "legendFormat": "Client Queue Wait"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_rtt_seconds_total{instance=~\"$instance\", server=~\"$server\"}[5m])) / clamp_min(sum(rate(metroplex_nfs_mountstats_operations_total{instance=~\"$instance\", server=~\"$server\"}[5m])), 1e-9)",
+          "legendFormat": "Network + NAS RTT"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_execute_seconds_total{instance=~\"$instance\", server=~\"$server\"}[5m])) / clamp_min(sum(rate(metroplex_nfs_mountstats_operations_total{instance=~\"$instance\", server=~\"$server\"}[5m])), 1e-9)",
+          "legendFormat": "Total Execute Time"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "NFS Throughput — NAS Network vs Application (Page Cache Effect)",
+      "description": "Compares actual bytes sent to/from the NAS against bytes read/written by applications. App Read >> NAS Read means Linux page cache is accelerating reads locally.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_server_read_bytes_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "legendFormat": "NAS Read (Network)"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_server_write_bytes_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "legendFormat": "NAS Write (Network)"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_application_read_bytes_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "legendFormat": "App Read (incl. cache)"
+        },
+        {
+          "refId": "D",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mountstats_application_write_bytes_total{instance=~\"$instance\", server=~\"$server\"}[5m]))",
+          "legendFormat": "App Write (incl. cache)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "Pod / Node Mount Duration P99 & Failures",
+      "description": "Tracks kernel mount(2) syscall and mount.nfs helper durations across selected nodes. High duration or errors slow down Pod startup.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(metroplex_nfs_mount_duration_seconds_bucket{instance=~\"$instance\", scope=\"syscall\"}[5m])))",
+          "legendFormat": "Kernel mount(2) P99"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(metroplex_nfs_mount_duration_seconds_bucket{instance=~\"$instance\", scope=\"helper_exec_to_exit\"}[5m])))",
+          "legendFormat": "mount.nfs Helper P99"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(rate(metroplex_nfs_mount_observations_total{instance=~\"$instance\", result=\"negative_or_nonzero\"}[5m]))",
+          "legendFormat": "Mount Failures/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "spanNulls": false,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Mount Failures/s"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "ops"
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "custom.drawStyle",
+                "value": "bars"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 100,
+      "type": "row",
+      "title": "4. Deep Dive — Protocol Operations, Async Writeback & Host TCP (Expand when troubleshooting)",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 101,
+          "type": "timeseries",
+          "title": "Top-$top_n NFS Operations by Request Rate",
+          "description": "Shows which NFS protocol operations dominate request volume across selected nodes (e.g. GETATTR/LOOKUP = metadata heavy, READ/WRITE = data heavy).",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 39,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "topk($top_n, sum by (operation) (rate(metroplex_nfs_rpc_completion_observations_total{instance=~\"$instance\"}[5m])))",
+              "legendFormat": "{{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 102,
+          "type": "timeseries",
+          "title": "Top-$top_n Slowest NFS Operations (Avg Execute Time)",
+          "description": "Average end-to-end execution latency per NFS protocol operation from mountstats. Filter to a single Node above when debugging a specific host.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 39,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "topk($top_n, sum by (operation) (rate(metroplex_nfs_mountstats_execute_seconds_total{instance=~\"$instance\", server=~\"$server\"}[5m])) / clamp_min(sum by (operation) (rate(metroplex_nfs_mountstats_operations_total{instance=~\"$instance\", server=~\"$server\"}[5m])), 1e-9))",
+              "legendFormat": "{{operation}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 103,
+          "type": "timeseries",
+          "title": "Async Background Data Path (Read / Writeback / Commit)",
+          "description": "Kernel background I/O activity aggregated across selected nodes. Non-zero status (err=true) indicates failed async read, writeback, or commit calls.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 46,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum by (phase, nonzero_status) (rate(metroplex_nfs_data_path_events_total{instance=~\"$instance\"}[5m]))",
+              "legendFormat": "{{phase}} (err={{nonzero_status}})"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 104,
+          "type": "timeseries",
+          "title": "Host TCP Retransmissions — Top-$top_n Nodes (Network Context)",
+          "description": "Node-wide TCP retransmissions (all traffic, not NFS-only). If a node spikes here at the same time as NFS RTT, suspect the host NIC, pod network, or switch.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 46,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "topk($top_n, rate(metroplex_host_tcp_events_total{instance=~\"$instance\", kind=\"RetransSegs\"}[5m]))",
+              "legendFormat": "{{instance}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 200,
+      "type": "row",
+      "title": "5. Metroplex Agent Health & Resource Overhead (Expand to audit agent)",
+      "collapsed": true,
+      "gridPos": {
+        "x": 0,
+        "y": 39,
+        "w": 24,
+        "h": 1
+      },
+      "panels": [
+        {
+          "id": 201,
+          "type": "table",
+          "title": "Unavailable Collectors (Empty = All Healthy)",
+          "description": "Lists only (Node, Collector) pairs currently reporting down (0). When every collector across all nodes is healthy, this table is empty.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 54,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "metroplex_collector_up{instance=~\"$instance\"} == 0",
+              "format": "table",
+              "instant": true
+            }
+          ],
+          "transformations": [
+            {
+              "id": "organize",
+              "options": {
+                "excludeByName": {
+                  "Time": true,
+                  "__name__": true,
+                  "job": true,
+                  "namespace": true,
+                  "pod": true,
+                  "service": true,
+                  "endpoint": true,
+                  "container": true
+                },
+                "renameByName": {
+                  "instance": "Node",
+                  "collector": "Collector",
+                  "Value": "Up"
+                }
+              }
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {},
+            "overrides": []
+          },
+          "options": {
+            "showHeader": true
+          }
+        },
+        {
+          "id": 202,
+          "type": "timeseries",
+          "title": "Observation Quality — Drops & Errors (Cluster Total)",
+          "description": "Should stay at 0. Non-zero values mean perf buffer overflow, missed kretprobes, decode failures, or hitting the 50k time-series cap.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 54,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(rate(metroplex_perf_lost_samples_total{instance=~\"$instance\"}[5m]))",
+              "legendFormat": "Perf buffer drops/s"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(rate(metroplex_kretprobe_missed_total{instance=~\"$instance\"}[5m]))",
+              "legendFormat": "Kretprobe misses/s"
+            },
+            {
+              "refId": "C",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(rate(metroplex_metric_series_dropped_total{instance=~\"$instance\"}[5m]))",
+              "legendFormat": "Series cap drops/s"
+            },
+            {
+              "refId": "D",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "sum(rate(metroplex_decode_errors_total{instance=~\"$instance\"}[5m]))",
+              "legendFormat": "Decode errors/s"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "ops",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never"
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 203,
+          "type": "timeseries",
+          "title": "Agent Memory RSS — Max / P95 / Median Across Nodes",
+          "description": "Tracks Metroplex agent memory footprint across all selected nodes (default container limit: 256 MiB).",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 0,
+            "y": 61,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "max(metroplex_process_resident_memory_bytes{instance=~\"$instance\"})",
+              "legendFormat": "Max across nodes"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "quantile(0.95, metroplex_process_resident_memory_bytes{instance=~\"$instance\"})",
+              "legendFormat": "P95 across nodes"
+            },
+            {
+              "refId": "C",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "quantile(0.5, metroplex_process_resident_memory_bytes{instance=~\"$instance\"})",
+              "legendFormat": "Median across nodes"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "bytes",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never",
+                "thresholdsStyle": {
+                  "mode": "dashed"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 188743680
+                  },
+                  {
+                    "color": "red",
+                    "value": 241172480
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        },
+        {
+          "id": 204,
+          "type": "timeseries",
+          "title": "Agent Collection Cycle Duration — Max / P95 Across Nodes",
+          "description": "Time taken for one snapshot cycle per agent (default interval: 5s). Should stay well below 1s.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "gridPos": {
+            "x": 12,
+            "y": 61,
+            "w": 12,
+            "h": 7
+          },
+          "targets": [
+            {
+              "refId": "A",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "max(metroplex_collection_duration_seconds{instance=~\"$instance\"})",
+              "legendFormat": "Max across nodes"
+            },
+            {
+              "refId": "B",
+              "datasource": {
+                "type": "prometheus",
+                "uid": "${datasource}"
+              },
+              "expr": "quantile(0.95, metroplex_collection_duration_seconds{instance=~\"$instance\"})",
+              "legendFormat": "P95 across nodes"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "s",
+              "custom": {
+                "drawStyle": "line",
+                "lineInterpolation": "linear",
+                "lineWidth": 2,
+                "fillOpacity": 10,
+                "spanNulls": false,
+                "showPoints": "never",
+                "thresholdsStyle": {
+                  "mode": "dashed"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "yellow",
+                    "value": 1
+                  },
+                  {
+                    "color": "red",
+                    "value": 3
+                  }
+                ]
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom",
+              "calcs": []
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          }
+        }
+      ]
     }
-  ],
-  "templating": {
-    "list": []
-  },
-  "annotations": {
-    "list": []
-  }
+  ]
 }
